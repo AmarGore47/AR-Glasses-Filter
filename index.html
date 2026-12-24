@@ -1,0 +1,1994 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+    <title>AR Glasses Studio Pro</title>
+
+    <!-- Tailwind CSS for modern responsive UI -->
+    <script src="https://cdn.tailwindcss.com"></script>
+
+    <!-- Inter Font -->
+    <link rel="preconnect" href="https://fonts.googleapis.com">
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&display=swap" rel="stylesheet">
+
+    <!-- Three.js r128 & MediaPipe FaceMesh -->
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+    <script src="https://cdn.jsdelivr.net/npm/@mediapipe/face_mesh@0.4.1633559619/face_mesh.js"></script>
+
+    <style>
+        * {
+            box-sizing: border-box;
+            -webkit-tap-highlight-color: transparent;
+        }
+
+        body {
+            margin: 0;
+            padding: 0;
+            background-color: #09090b;
+            overflow: hidden;
+            font-family: 'Inter', -apple-system, BlinkMacSystemFont, sans-serif;
+            color: #ffffff;
+            user-select: none;
+        }
+
+        /* Full-viewport container */
+        #app-container {
+            position: relative;
+            width: 100vw;
+            height: 100vh;
+            height: 100dvh;
+            overflow: hidden;
+            background: #09090b;
+        }
+
+        /* Mirrored Three.js WebGL canvas */
+        #output-canvas {
+            position: absolute;
+            inset: 0;
+            width: 100%;
+            height: 100%;
+            display: block;
+            transform: scaleX(-1);
+            z-index: 1;
+        }
+
+        /* Keep video in DOM with 0 opacity so browsers continuously decode frames */
+        #input-video {
+            position: absolute;
+            width: 1px;
+            height: 1px;
+            opacity: 0;
+            pointer-events: none;
+            z-index: 0;
+        }
+
+        /* Glassmorphism panel styling */
+        .glass-panel {
+            background: rgba(18, 18, 24, 0.62);
+            backdrop-filter: blur(18px);
+            -webkit-backdrop-filter: blur(18px);
+            border: 1px solid rgba(255, 255, 255, 0.14);
+        }
+
+        .glass-pill {
+            background: rgba(255, 255, 255, 0.1);
+            backdrop-filter: blur(12px);
+            -webkit-backdrop-filter: blur(12px);
+            border: 1px solid rgba(255, 255, 255, 0.14);
+            transition: all 0.2s cubic-bezier(0.22, 1, 0.36, 1);
+        }
+
+        .glass-pill:hover {
+            background: rgba(255, 255, 255, 0.18);
+        }
+
+        .glass-pill.active {
+            background: #ffffff;
+            color: #09090b;
+            border-color: #ffffff;
+            box-shadow: 0 4px 16px rgba(255, 255, 255, 0.25);
+        }
+
+        .minion-pill.active {
+            background: linear-gradient(135deg, #fde047, #f59e0b);
+            color: #111827;
+            border-color: #fef08a;
+            box-shadow: 0 4px 20px rgba(250, 204, 21, 0.45);
+        }
+
+        /* Hide scrollbars cleanly for horizontal carousels */
+        .no-scrollbar::-webkit-scrollbar {
+            display: none;
+        }
+        .no-scrollbar {
+            -ms-overflow-style: none;
+            scrollbar-width: none;
+        }
+
+        /* Shutter & Recording Animations */
+        @keyframes recPulse {
+            0%, 100% { box-shadow: 0 0 0 0 rgba(239, 68, 68, 0.7); }
+            50% { box-shadow: 0 0 0 12px rgba(239, 68, 68, 0); }
+        }
+        .recording-ring {
+            animation: recPulse 1.4s infinite;
+        }
+
+        @keyframes spin {
+            to { transform: rotate(360deg); }
+        }
+        .spinner {
+            width: 44px;
+            height: 44px;
+            border: 3px solid rgba(255, 255, 255, 0.15);
+            border-top-color: #facc15;
+            border-radius: 50%;
+            animation: spin 0.9s linear infinite;
+        }
+
+        /* Camera Flash Overlay */
+        #flash-overlay {
+            position: fixed;
+            inset: 0;
+            background: #ffffff;
+            opacity: 0;
+            pointer-events: none;
+            z-index: 60;
+            transition: opacity 0.18s ease-out;
+        }
+
+        /* Smooth collapsible drawer so the face stays 100% unobstructed */
+        #controls-drawer {
+            transition: transform 0.28s cubic-bezier(0.22, 1, 0.36, 1), opacity 0.22s ease, max-height 0.28s ease;
+            transform-origin: bottom center;
+        }
+        #controls-drawer.drawer-closed {
+            opacity: 0;
+            transform: translateY(18px) scale(0.96);
+            max-height: 0;
+            padding-top: 0 !important;
+            padding-bottom: 0 !important;
+            margin-bottom: 0 !important;
+            border-width: 0 !important;
+            overflow: hidden;
+            pointer-events: none;
+        }
+        #controls-drawer.drawer-open {
+            opacity: 1;
+            transform: translateY(0) scale(1);
+            max-height: 150px;
+            pointer-events: auto;
+        }
+    </style>
+</head>
+<body>
+
+<div id="app-container">
+    <!-- Hidden Video Feed & Main AR Canvas -->
+    <video id="input-video" playsinline muted autoplay></video>
+    <canvas id="output-canvas"></canvas>
+
+    <!-- Camera Flash Effect -->
+    <div id="flash-overlay"></div>
+
+    <!-- Floating Restore UI Button (Visible only in Clean View) -->
+    <button id="btn-restore-ui" onclick="app.toggleCleanUI()" title="Show Controls" class="hidden fixed top-3 right-3 z-40 glass-panel px-3 py-1.5 rounded-full text-xs font-semibold text-white/90 hover:bg-white/20 active:scale-95 transition flex items-center gap-1.5">
+        <span>👁️</span><span>Show UI</span>
+    </button>
+
+    <!-- Toast Notification Banner -->
+    <div id="toast-container" class="fixed top-14 left-1/2 -translate-x-1/2 z-50 pointer-events-none transition-all duration-300 opacity-0 -translate-y-2">
+        <div id="toast-msg" class="glass-panel px-3.5 py-1.5 rounded-full text-xs font-medium text-white shadow-xl flex items-center gap-1.5 whitespace-nowrap">
+            <span>✨</span>
+            <span id="toast-text">Ready</span>
+        </div>
+    </div>
+
+    <!-- Main UI Overlay (Tucked strictly to screen edges to keep face clear) -->
+    <div id="ui-layer" class="absolute inset-0 z-20 pointer-events-none flex flex-col justify-between p-2.5 sm:p-4 transition-opacity duration-300">
+
+        <!-- SLIM TOP BAR -->
+        <header class="flex items-center justify-between gap-2 pointer-events-auto">
+            <!-- Compact Status Pill -->
+            <div class="glass-panel px-3 py-1.5 rounded-full flex items-center gap-2 shadow-lg">
+                <span class="w-2 h-2 rounded-full bg-emerald-400 animate-pulse"></span>
+                <span class="text-[11px] sm:text-xs font-bold tracking-wide text-white">AR STUDIO</span>
+                <span class="h-3 w-px bg-white/20"></span>
+                <span id="face-counter" class="text-[11px] font-medium text-zinc-300">0/5 Faces</span>
+            </div>
+
+            <!-- Recording Timer (Visible only while recording) -->
+            <div id="rec-timer-badge" class="hidden glass-panel px-3 py-1 rounded-full flex items-center gap-1.5 border-red-500/40 bg-red-950/60">
+                <span class="w-2 h-2 rounded-full bg-red-500 animate-ping"></span>
+                <span id="rec-timer-text" class="text-xs font-mono font-bold text-red-200">00:00</span>
+            </div>
+
+            <!-- Quick Corner Actions: Fit/Fill & Clean View -->
+            <div class="flex items-center gap-1.5">
+                <button id="btn-fit-mode" onclick="app.toggleFitMode()" title="Switch Camera Fit / Fill" class="glass-panel px-2.5 py-1.5 rounded-full text-xs font-semibold text-zinc-200 hover:bg-white/15 active:scale-95 transition flex items-center gap-1">
+                    <span id="fit-mode-icon">🖼️</span>
+                    <span id="fit-mode-label" class="hidden sm:inline">Fit</span>
+                </button>
+                <button onclick="app.toggleCleanUI()" title="Hide UI for Clean Face View" class="glass-panel px-2.5 py-1.5 rounded-full text-xs font-semibold text-zinc-200 hover:bg-white/15 active:scale-95 transition flex items-center gap-1">
+                    <span>👁️</span>
+                    <span class="hidden sm:inline">Hide UI</span>
+                </button>
+            </div>
+        </header>
+
+        <!-- ULTRA-COMPACT BOTTOM DOCK -->
+        <footer class="w-full max-w-xl mx-auto flex flex-col items-center gap-2 pointer-events-auto pb-1">
+
+            <!-- Collapsible Customization Tray (Closed by default so face is never covered!) -->
+            <div id="controls-drawer" class="drawer-closed w-full glass-panel rounded-2xl p-2 shadow-2xl">
+
+                <!-- Slim Category Tabs + Close Button -->
+                <div class="flex items-center gap-1 mb-1.5">
+                    <div class="flex-1 flex items-center gap-1 bg-black/35 p-0.5 rounded-xl">
+                        <button data-tab="shapes" onclick="app.setTab('shapes')" class="tab-btn flex-1 py-1 px-1.5 rounded-lg text-[11px] font-semibold transition flex items-center justify-center gap-1 bg-white text-zinc-950 shadow">
+                            <span>👓</span><span>Frames</span>
+                        </button>
+                        <button data-tab="colors" onclick="app.setTab('colors')" class="tab-btn flex-1 py-1 px-1.5 rounded-lg text-[11px] font-semibold transition flex items-center justify-center gap-1 text-zinc-300 hover:text-white">
+                            <span>🎨</span><span>Colors</span>
+                        </button>
+                        <button data-tab="stickers" onclick="app.setTab('stickers')" class="tab-btn flex-1 py-1 px-1.5 rounded-lg text-[11px] font-semibold transition flex items-center justify-center gap-1 text-zinc-300 hover:text-white">
+                            <span>✨</span><span>Stickers</span>
+                        </button>
+                        <button data-tab="minions" onclick="app.setTab('minions')" class="tab-btn flex-1 py-1 px-1.5 rounded-lg text-[11px] font-semibold transition flex items-center justify-center gap-1 text-zinc-300 hover:text-white">
+                            <span>🍌</span><span>Minions</span>
+                        </button>
+                    </div>
+                    <button onclick="app.toggleDrawer(false)" title="Minimize Controls" class="w-7 h-7 rounded-xl bg-white/10 hover:bg-white/20 text-zinc-300 hover:text-white flex items-center justify-center text-xs font-bold shrink-0 active:scale-90 transition">
+                        ✕
+                    </button>
+                </div>
+
+                <!-- TAB 1: Frame Shapes -->
+                <div id="panel-shapes" class="tab-panel flex items-center gap-1.5 overflow-x-auto no-scrollbar py-0.5 px-0.5">
+                    <!-- Populated dynamically by JS -->
+                </div>
+
+                <!-- TAB 2: Frame & Lens Colors -->
+                <div id="panel-colors" class="tab-panel hidden flex flex-col gap-1.5 py-0.5 px-1">
+                    <div class="flex items-center gap-2 overflow-x-auto no-scrollbar">
+                        <span class="text-[10px] uppercase tracking-wider font-semibold text-zinc-400 shrink-0 w-10">Frame</span>
+                        <div id="frame-color-swatches" class="flex items-center gap-1.5"></div>
+                    </div>
+                    <div class="flex items-center gap-2 overflow-x-auto no-scrollbar">
+                        <span class="text-[10px] uppercase tracking-wider font-semibold text-zinc-400 shrink-0 w-10">Lens</span>
+                        <div id="lens-color-swatches" class="flex items-center gap-1.5"></div>
+                    </div>
+                </div>
+
+                <!-- TAB 3: Cartoon Stickers -->
+                <div id="panel-stickers" class="tab-panel hidden flex items-center gap-1.5 overflow-x-auto no-scrollbar py-0.5 px-0.5">
+                    <!-- Populated dynamically by JS -->
+                </div>
+
+                <!-- TAB 4: Minions Party & 4 Animations -->
+                <div id="panel-minions" class="tab-panel hidden flex flex-col gap-1.5 py-0.5 px-0.5">
+                    <div class="flex items-center justify-between gap-2">
+                        <button id="btn-party-toggle" onclick="app.toggleMinions()" class="glass-pill minion-pill px-3 py-1 rounded-xl text-[11px] font-bold flex items-center gap-1 shrink-0">
+                            <span>🍌</span>
+                            <span id="party-toggle-text">Start Party</span>
+                        </button>
+                        <button id="btn-goggles-toggle" onclick="app.toggleMinionGoggles()" class="glass-pill px-2.5 py-1 rounded-xl text-[11px] font-semibold text-zinc-200 flex items-center gap-1 shrink-0">
+                            <span>🥽</span>
+                            <span id="goggles-toggle-text">Goggles: ON</span>
+                        </button>
+                    </div>
+                    <div id="minion-anim-pills" class="flex items-center gap-1.5 overflow-x-auto no-scrollbar">
+                        <!-- 4 Animations populated dynamically -->
+                    </div>
+                </div>
+
+            </div>
+
+            <!-- Single Compact Action Bar at the Very Bottom Edge -->
+            <div class="glass-panel px-3 py-1.5 rounded-full flex items-center justify-center gap-3 sm:gap-5 shadow-2xl">
+                <!-- Style Drawer Toggle -->
+                <button id="btn-drawer-toggle" onclick="app.toggleDrawer()" class="glass-pill px-3 py-2 rounded-full text-xs font-semibold text-white flex items-center gap-1.5 active:scale-95">
+                    <span>🎛️</span>
+                    <span id="drawer-toggle-label">Styles</span>
+                </button>
+
+                <!-- Photo Shutter -->
+                <button onclick="app.takeSnapshot()" title="Take Photo" class="group relative w-12 h-12 rounded-full p-0.5 border-2 border-white/90 flex items-center justify-center active:scale-90 transition">
+                    <span class="w-full h-full rounded-full bg-white group-hover:bg-zinc-200 transition flex items-center justify-center text-lg shadow-inner">
+                        📸
+                    </span>
+                </button>
+
+                <!-- Video Record Button -->
+                <button id="btn-record" onclick="app.toggleRecording()" title="Record Video" class="relative w-11 h-11 rounded-full p-1.5 border-2 border-red-400/80 flex items-center justify-center active:scale-90 transition bg-black/30">
+                    <span id="record-inner" class="w-full h-full rounded-full bg-red-500 transition-all duration-200"></span>
+                </button>
+
+                <!-- Quick Minions Party Toggle -->
+                <button id="btn-party-bottom" onclick="app.toggleMinions()" class="glass-pill minion-pill px-3 py-2 rounded-full text-xs font-bold flex items-center gap-1.5 active:scale-95">
+                    <span>🍌</span>
+                    <span id="party-bottom-label">Party</span>
+                </button>
+            </div>
+
+        </footer>
+    </div>
+
+    <!-- Loading Overlay -->
+    <div id="loading-overlay" class="fixed inset-0 bg-zinc-950 z-50 flex flex-col items-center justify-center gap-4 transition-opacity duration-500">
+        <div class="spinner"></div>
+        <div class="text-center px-6">
+            <h2 class="text-lg font-bold tracking-wide text-white">AR Glasses Studio</h2>
+            <p id="status-text" class="text-xs sm:text-sm text-zinc-400 mt-1">Initializing Camera & 3D Engine...</p>
+        </div>
+    </div>
+</div>
+
+<script>
+/**
+ * Tracks smoothed 3D transform state for each detected face (up to 5 faces).
+ */
+class FaceGlassesInstance {
+    constructor() {
+        this.mesh = null;
+        this.targetPosition = new THREE.Vector3();
+        this.targetQuaternion = new THREE.Quaternion();
+        this.targetScale = new THREE.Vector3(1, 1, 1);
+        this.hasInitializedTransform = false;
+    }
+}
+
+class ARStudioApp {
+    constructor() {
+        // DOM Elements
+        this.videoElement = document.getElementById('input-video');
+        this.canvasElement = document.getElementById('output-canvas');
+        this.loadingOverlay = document.getElementById('loading-overlay');
+        this.statusText = document.getElementById('status-text');
+        this.faceCounter = document.getElementById('face-counter');
+        this.recordBtn = document.getElementById('btn-record');
+        this.recordInner = document.getElementById('record-inner');
+        this.recTimerBadge = document.getElementById('rec-timer-badge');
+        this.recTimerText = document.getElementById('rec-timer-text');
+        this.flashOverlay = document.getElementById('flash-overlay');
+        this.toastContainer = document.getElementById('toast-container');
+        this.toastText = document.getElementById('toast-text');
+        this.uiLayer = document.getElementById('ui-layer');
+        this.controlsDrawer = document.getElementById('controls-drawer');
+        this.restoreUiBtn = document.getElementById('btn-restore-ui');
+
+        // UI State (Drawer starts closed so face is 100% clear on load)
+        this.isDrawerOpen = false;
+        this.isCleanMode = false;
+
+        // AR Config
+        this.MAX_FACES = 5;
+        this.GLASSES_BASE_WIDTH = 2.85;
+        this.lerpFactor = 0.42;
+
+        // Display mode: 'contain' prevents zoomed-in/cropped face, 'cover' fills entire viewport
+        this.fitMode = 'contain';
+
+        // Tracking & Recording State
+        this.faceMesh = null;
+        this.isDetecting = false;
+        this.glassInstances = [];
+        this.isRecording = false;
+        this.mediaRecorder = null;
+        this.recordedChunks = [];
+        this.audioStream = null;
+        this.recStartTime = 0;
+        this.recTimerInterval = null;
+        this.toastTimeout = null;
+
+        // Customization Data
+        this.shapes = [
+            { id: 'round', label: 'Round', icon: '⭕' },
+            { id: 'square', label: 'Wayfarer', icon: '🔲' },
+            { id: 'aviator', label: 'Aviator', icon: '🕶️' },
+            { id: 'cat-eye', label: 'Cat-Eye', icon: '😺' },
+            { id: 'oval', label: 'Oval', icon: '🥚' },
+            { id: 'rectangular', label: 'Slim Rect', icon: '▭' },
+            { id: 'heart', label: 'Heart', icon: '💖' },
+            { id: 'hexagon', label: 'Hexagon', icon: '⬡' }
+        ];
+
+        this.frameColors = [
+            { hex: 0x18181b, css: '#18181b', name: 'Matte Black' },
+            { hex: 0xd97706, css: '#d97706', name: 'Gold' },
+            { hex: 0xe4e4e7, css: '#e4e4e7', name: 'Silver' },
+            { hex: 0x991b1b, css: '#991b1b', name: 'Crimson' },
+            { hex: 0x1d4ed8, css: '#1d4ed8', name: 'Cobalt' },
+            { hex: 0x059669, css: '#059669', name: 'Emerald' },
+            { hex: 0xdb2777, css: '#db2777', name: 'Rose' },
+            { hex: 0x7c3aed, css: '#7c3aed', name: 'Violet' }
+        ];
+
+        this.lensColors = [
+            { hex: 0x38bdf8, css: '#38bdf8', name: 'Sky Tint', opacity: 0.42 },
+            { hex: 0x111827, css: '#111827', name: 'Dark Shade', opacity: 0.68 },
+            { hex: 0xf59e0b, css: '#f59e0b', name: 'Amber', opacity: 0.45 },
+            { hex: 0xf43f5e, css: '#f43f5e', name: 'Sunset Pink', opacity: 0.45 },
+            { hex: 0x10b981, css: '#10b981', name: 'Emerald', opacity: 0.45 },
+            { hex: 0xe0f2fe, css: '#e0f2fe', name: 'Clear Glass', opacity: 0.22 }
+        ];
+
+        this.cartoons = ['🚫', '🐱', '🐶', '🦊', '🐰', '🐼', '🐸', '🐯', '🦄', '🔥', '❤️', '⚡', '👑', '🎀', '🍄', '🕷️'];
+
+        // 4 Distinct Minion Party Animations
+        this.minionAnimations = [
+            { id: 'disco', label: 'Disco Groove', icon: '🕺' },
+            { id: 'wave', label: 'Crowd Wave', icon: '🌊' },
+            { id: 'spin', label: 'Banana Spin', icon: '🌪️' },
+            { id: 'rock', label: 'Rockstar', icon: '🎸' }
+        ];
+
+        // Current Selections
+        this.currentShapeIndex = 0;
+        this.currentFrameColorIndex = 0;
+        this.currentLensColorIndex = 0;
+        this.currentCartoonIndex = 0;
+        this.hasAutoSelectedShape = false;
+
+        this.minionsEnabled = false;
+        this.useMinionGoggles = true;
+        this.currentMinionAnim = 'disco';
+
+        // Three.js Objects
+        this.scene = null;
+        this.camera = null;
+        this.renderer = null;
+        this.videoTexture = null;
+        this.videoPlane = null;
+
+        // Exact Video World Mapping Metrics (Fixes stretching & oversized face)
+        this.videoWorldW = 1;
+        this.videoWorldH = 1;
+
+        // Reusable Math Objects
+        this.v3Right = new THREE.Vector3();
+        this.v3Up = new THREE.Vector3();
+        this.v3Forward = new THREE.Vector3();
+        this.dummyMatrix = new THREE.Matrix4();
+
+        // Shared High-Quality 3D Minion Materials & Textures
+        this.initSharedMaterials();
+
+        // Build UI Carousels
+        this.buildUI();
+
+        // Bindings
+        this.animate = this.animate.bind(this);
+        this.onFaceResults = this.onFaceResults.bind(this);
+        this.onWindowResize = this.onWindowResize.bind(this);
+
+        // Tap directly on video canvas to close open drawer for unobstructed face view
+        this.canvasElement.addEventListener('click', () => {
+            if (this.isDrawerOpen) this.toggleDrawer(false);
+        });
+
+        this.init();
+    }
+
+    /**
+     * Generates procedural canvas textures for realistic denim overalls & glossy eyes.
+     */
+    initSharedMaterials() {
+        // Denim texture with stitched front pocket & Gru 'G' logo
+        const denimCanvas = document.createElement('canvas');
+        denimCanvas.width = 256;
+        denimCanvas.height = 256;
+        const dctx = denimCanvas.getContext('2d');
+        dctx.fillStyle = '#255586';
+        dctx.fillRect(0, 0, 256, 256);
+
+        // Subtle denim weave lines
+        dctx.strokeStyle = 'rgba(255,255,255,0.06)';
+        dctx.lineWidth = 2;
+        for (let i = -256; i < 512; i += 8) {
+            dctx.beginPath();
+            dctx.moveTo(i, 0);
+            dctx.lineTo(i + 256, 256);
+            dctx.stroke();
+        }
+        const denimTex = new THREE.CanvasTexture(denimCanvas);
+        denimTex.wrapS = THREE.RepeatWrapping;
+        denimTex.wrapT = THREE.RepeatWrapping;
+
+        // Pocket emblem texture (Gru 'G' badge)
+        const pocketCanvas = document.createElement('canvas');
+        pocketCanvas.width = 128;
+        pocketCanvas.height = 128;
+        const pctx = pocketCanvas.getContext('2d');
+        pctx.fillStyle = '#1e4670';
+        pctx.fillRect(0, 0, 128, 128);
+        // Dashed yellow-gold stitching
+        pctx.strokeStyle = '#d4a74a';
+        pctx.lineWidth = 4;
+        pctx.setLineDash([8, 5]);
+        pctx.strokeRect(8, 8, 112, 112);
+        // Gru black circle & stylized G
+        pctx.setLineDash([]);
+        pctx.fillStyle = '#111111';
+        pctx.beginPath();
+        pctx.arc(64, 64, 34, 0, Math.PI * 2);
+        pctx.fill();
+        pctx.fillStyle = '#e5e7eb';
+        pctx.font = 'bold 42px Inter, sans-serif';
+        pctx.textAlign = 'center';
+        pctx.textBaseline = 'middle';
+        pctx.fillText('G', 64, 67);
+        const pocketTex = new THREE.CanvasTexture(pocketCanvas);
+
+        // Glossy eye textures (Brown & Green for Bob's heterochromia)
+        const makeEyeTexture = (irisColor, ringColor) => {
+            const c = document.createElement('canvas');
+            c.width = 256;
+            c.height = 256;
+            const ctx = c.getContext('2d');
+            // Sclera (soft warm white with subtle outer shading)
+            const scleraGrad = ctx.createRadialGradient(128, 128, 40, 128, 128, 128);
+            scleraGrad.addColorStop(0, '#ffffff');
+            scleraGrad.addColorStop(0.85, '#f3f4f6');
+            scleraGrad.addColorStop(1, '#d1d5db');
+            ctx.fillStyle = scleraGrad;
+            ctx.fillRect(0, 0, 256, 256);
+
+            // Iris with depth
+            const irisGrad = ctx.createRadialGradient(128, 128, 18, 128, 128, 56);
+            irisGrad.addColorStop(0, ringColor);
+            irisGrad.addColorStop(0.55, irisColor);
+            irisGrad.addColorStop(1, '#1a120b');
+            ctx.fillStyle = irisGrad;
+            ctx.beginPath();
+            ctx.arc(128, 128, 56, 0, Math.PI * 2);
+            ctx.fill();
+
+            // Pupil
+            ctx.fillStyle = '#09090b';
+            ctx.beginPath();
+            ctx.arc(128, 128, 25, 0, Math.PI * 2);
+            ctx.fill();
+
+            // Dual Specular Catchlights (Makes eyes look alive & 3D)
+            ctx.fillStyle = 'rgba(255, 255, 255, 0.95)';
+            ctx.beginPath();
+            ctx.arc(110, 108, 13, 0, Math.PI * 2);
+            ctx.fill();
+            ctx.beginPath();
+            ctx.arc(146, 144, 6, 0, Math.PI * 2);
+            ctx.fill();
+
+            const tex = new THREE.CanvasTexture(c);
+            tex.encoding = THREE.sRGBEncoding;
+            return tex;
+        };
+
+        this.matMinionSkin = new THREE.MeshStandardMaterial({
+            color: 0xffd93b,
+            roughness: 0.42,
+            metalness: 0.05
+        });
+        this.matEyelid = new THREE.MeshStandardMaterial({
+            color: 0xf4c425,
+            roughness: 0.45,
+            metalness: 0.05
+        });
+        this.matDenim = new THREE.MeshStandardMaterial({
+            map: denimTex,
+            roughness: 0.85,
+            metalness: 0.05
+        });
+        this.matPocket = new THREE.MeshStandardMaterial({
+            map: pocketTex,
+            roughness: 0.8
+        });
+        // Balanced bright metallic silver (won't turn black without HDRI!)
+        this.matGoggleMetal = new THREE.MeshStandardMaterial({
+            color: 0xdbe2ea,
+            metalness: 0.58,
+            roughness: 0.24,
+            side: THREE.DoubleSide
+        });
+        this.matDarkRubber = new THREE.MeshStandardMaterial({
+            color: 0x18181b,
+            roughness: 0.65,
+            metalness: 0.15
+        });
+        this.matBootLeather = new THREE.MeshStandardMaterial({
+            color: 0x141418,
+            roughness: 0.35,
+            metalness: 0.2
+        });
+        this.matMouthInside = new THREE.MeshStandardMaterial({
+            color: 0x450a0a,
+            roughness: 0.7
+        });
+        this.matTeeth = new THREE.MeshStandardMaterial({
+            color: 0xffffff,
+            roughness: 0.15
+        });
+        this.matTongue = new THREE.MeshStandardMaterial({
+            color: 0xf472b6,
+            roughness: 0.4
+        });
+        this.matEyeBrown = new THREE.MeshStandardMaterial({
+            map: makeEyeTexture('#7c4a1d', '#b47034'),
+            roughness: 0.12,
+            metalness: 0.05
+        });
+        this.matEyeGreen = new THREE.MeshStandardMaterial({
+            map: makeEyeTexture('#2f855a', '#68d391'),
+            roughness: 0.12,
+            metalness: 0.05
+        });
+        this.matBanana = new THREE.MeshStandardMaterial({
+            color: 0xfef08a,
+            roughness: 0.35
+        });
+    }
+
+    /**
+     * Populates the interactive bottom studio carousels.
+     */
+    buildUI() {
+        // 1. Frame Shape Pills
+        const shapesPanel = document.getElementById('panel-shapes');
+        shapesPanel.innerHTML = this.shapes.map((s, idx) => `
+            <button onclick="app.selectShape(${idx})" data-shape-idx="${idx}" class="shape-pill glass-pill px-3.5 py-2 rounded-2xl text-xs font-semibold flex items-center gap-1.5 shrink-0 ${idx === this.currentShapeIndex ? 'active' : 'text-zinc-200'}">
+                <span>${s.icon}</span>
+                <span>${s.label}</span>
+            </button>
+        `).join('');
+
+        // 2. Color Swatches
+        const frameSwatches = document.getElementById('frame-color-swatches');
+        frameSwatches.innerHTML = this.frameColors.map((c, idx) => `
+            <button onclick="app.selectFrameColor(${idx})" data-fcolor-idx="${idx}" title="${c.name}" class="fcolor-btn w-7 h-7 rounded-full border-2 shrink-0 transition transform active:scale-90 ${idx === this.currentFrameColorIndex ? 'border-white scale-110 ring-2 ring-white/40' : 'border-white/25'}" style="background-color: ${c.css};"></button>
+        `).join('');
+
+        const lensSwatches = document.getElementById('lens-color-swatches');
+        lensSwatches.innerHTML = this.lensColors.map((c, idx) => `
+            <button onclick="app.selectLensColor(${idx})" data-lcolor-idx="${idx}" title="${c.name}" class="lcolor-btn w-7 h-7 rounded-full border-2 shrink-0 transition transform active:scale-90 ${idx === this.currentLensColorIndex ? 'border-white scale-110 ring-2 ring-white/40' : 'border-white/25'}" style="background-color: ${c.css};"></button>
+        `).join('');
+
+        // 3. Cartoon Stickers
+        const stickersPanel = document.getElementById('panel-stickers');
+        stickersPanel.innerHTML = this.cartoons.map((emoji, idx) => `
+            <button onclick="app.selectCartoon(${idx})" data-sticker-idx="${idx}" class="sticker-pill glass-pill w-10 h-10 rounded-2xl text-lg flex items-center justify-center shrink-0 ${idx === this.currentCartoonIndex ? 'active' : ''}">
+                ${emoji}
+            </button>
+        `).join('');
+
+        // 4. Minion Dance Animation Pills
+        const animPanel = document.getElementById('minion-anim-pills');
+        animPanel.innerHTML = this.minionAnimations.map((anim) => `
+            <button onclick="app.selectMinionAnim('${anim.id}')" data-anim-id="${anim.id}" class="anim-pill glass-pill minion-pill px-3.5 py-1.5 rounded-2xl text-xs font-semibold flex items-center gap-1.5 shrink-0 ${anim.id === this.currentMinionAnim ? 'active' : 'text-zinc-200'}">
+                <span>${anim.icon}</span>
+                <span>${anim.label}</span>
+            </button>
+        `).join('');
+    }
+
+    setTab(tabName) {
+        document.querySelectorAll('.tab-btn').forEach(btn => {
+            const isTarget = btn.dataset.tab === tabName;
+            btn.className = `tab-btn flex-1 py-1 px-1.5 rounded-lg text-[11px] font-semibold transition flex items-center justify-center gap-1 ${isTarget ? 'bg-white text-zinc-950 shadow' : 'text-zinc-300 hover:text-white'}`;
+        });
+        document.querySelectorAll('.tab-panel').forEach(panel => {
+            panel.classList.toggle('hidden', panel.id !== `panel-${tabName}`);
+        });
+    }
+
+    /**
+     * Opens or collapses the compact customization drawer so it never blocks the face.
+     */
+    toggleDrawer(forceState) {
+        this.isDrawerOpen = typeof forceState === 'boolean' ? forceState : !this.isDrawerOpen;
+        this.controlsDrawer.classList.toggle('drawer-open', this.isDrawerOpen);
+        this.controlsDrawer.classList.toggle('drawer-closed', !this.isDrawerOpen);
+
+        const toggleBtn = document.getElementById('btn-drawer-toggle');
+        const toggleLabel = document.getElementById('drawer-toggle-label');
+        toggleBtn.classList.toggle('active', this.isDrawerOpen);
+        toggleLabel.textContent = this.isDrawerOpen ? 'Done' : 'Styles';
+    }
+
+    /**
+     * Hides all UI overlays completely for a 100% full-screen clean face preview.
+     */
+    toggleCleanUI() {
+        this.isCleanMode = !this.isCleanMode;
+        if (this.isCleanMode) {
+            this.toggleDrawer(false);
+            this.uiLayer.classList.add('opacity-0', 'pointer-events-none');
+            this.uiLayer.style.visibility = 'hidden';
+            this.restoreUiBtn.classList.remove('hidden');
+        } else {
+            this.uiLayer.style.visibility = 'visible';
+            this.uiLayer.classList.remove('opacity-0');
+            this.restoreUiBtn.classList.add('hidden');
+        }
+    }
+
+    showToast(message) {
+        this.toastText.textContent = message;
+        this.toastContainer.classList.remove('opacity-0', '-translate-y-2');
+        this.toastContainer.classList.add('opacity-100', 'translate-y-0');
+        clearTimeout(this.toastTimeout);
+        this.toastTimeout = setTimeout(() => {
+            this.toastContainer.classList.add('opacity-0', '-translate-y-2');
+            this.toastContainer.classList.remove('opacity-100', 'translate-y-0');
+        }, 2200);
+    }
+
+    async init() {
+        try {
+            this.initThreeJS();
+
+            for (let i = 0; i < this.MAX_FACES; i++) {
+                this.glassInstances.push(new FaceGlassesInstance());
+            }
+            this.rebuildGlasses();
+
+            await this.setupCamera();
+            this.setupAudio();
+            await this.initAI();
+
+            // Fade out loading screen
+            this.loadingOverlay.style.opacity = '0';
+            setTimeout(() => {
+                this.loadingOverlay.style.display = 'none';
+            }, 500);
+
+            this.animate();
+        } catch (err) {
+            console.error(err);
+            this.statusText.textContent = err.message || 'Initialization failed.';
+            this.statusText.classList.add('text-red-400');
+        }
+    }
+
+    async setupCamera() {
+        this.statusText.textContent = 'Requesting Camera Access...';
+        const tryMedia = async (constraints) => {
+            try {
+                return await navigator.mediaDevices.getUserMedia(constraints);
+            } catch (e) {
+                return null;
+            }
+        };
+
+        let stream = await tryMedia({
+            audio: false,
+            video: { facingMode: 'user', width: { ideal: 1280 }, height: { ideal: 720 } }
+        });
+        if (!stream) {
+            stream = await tryMedia({ audio: false, video: { facingMode: 'user' } });
+        }
+        if (!stream) {
+            stream = await tryMedia({ audio: false, video: true });
+        }
+
+        if (!stream) {
+            throw new Error('Camera unavailable. Please allow camera permission and close other apps using it.');
+        }
+
+        this.videoElement.srcObject = stream;
+        this.videoElement.muted = true;
+
+        return new Promise((resolve) => {
+            this.videoElement.onloadedmetadata = () => {
+                this.videoElement.play().then(() => {
+                    this.updateVideoProjection();
+                    resolve();
+                }).catch(() => {
+                    this.statusText.textContent = 'Tap anywhere to start camera';
+                    const resume = () => {
+                        this.videoElement.play().then(() => {
+                            this.updateVideoProjection();
+                            resolve();
+                        });
+                    };
+                    document.body.addEventListener('click', resume, { once: true });
+                    document.body.addEventListener('touchstart', resume, { once: true });
+                });
+            };
+        });
+    }
+
+    async setupAudio() {
+        try {
+            if (navigator.mediaDevices && navigator.mediaDevices.getUserMedia) {
+                this.audioStream = await navigator.mediaDevices.getUserMedia({ audio: true });
+            }
+        } catch (e) {
+            // Silent recording fallback
+        }
+    }
+
+    async initAI() {
+        this.statusText.textContent = 'Loading Multi-Face AI Model...';
+        this.faceMesh = new FaceMesh({
+            locateFile: (file) => `https://cdn.jsdelivr.net/npm/@mediapipe/face_mesh@0.4.1633559619/${file}`
+        });
+        this.faceMesh.setOptions({
+            maxNumFaces: this.MAX_FACES,
+            refineLandmarks: true,
+            minDetectionConfidence: 0.55,
+            minTrackingConfidence: 0.55
+        });
+        this.faceMesh.onResults(this.onFaceResults);
+        await this.faceMesh.initialize();
+    }
+
+    initThreeJS() {
+        this.scene = new THREE.Scene();
+        this.camera = new THREE.PerspectiveCamera(45, window.innerWidth / window.innerHeight, 0.1, 100);
+        this.camera.position.z = 5;
+
+        this.renderer = new THREE.WebGLRenderer({
+            canvas: this.canvasElement,
+            alpha: false,
+            antialias: true,
+            preserveDrawingBuffer: true
+        });
+        this.renderer.setSize(window.innerWidth, window.innerHeight);
+        this.renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+        this.renderer.outputEncoding = THREE.sRGBEncoding;
+
+        // 3-Point Studio Lighting for rich 3D depth on Minions & Glasses
+        const hemiLight = new THREE.HemisphereLight(0xffffff, 0x3b3b4f, 0.9);
+        this.scene.add(hemiLight);
+
+        const keyLight = new THREE.DirectionalLight(0xfffbeb, 1.05);
+        keyLight.position.set(3, 6, 7);
+        this.scene.add(keyLight);
+
+        const fillLight = new THREE.DirectionalLight(0xbfdbfe, 0.45);
+        fillLight.position.set(-4, 2, 4);
+        this.scene.add(fillLight);
+
+        const rimLight = new THREE.DirectionalLight(0xffffff, 0.55);
+        rimLight.position.set(0, 5, -5);
+        this.scene.add(rimLight);
+
+        window.addEventListener('resize', this.onWindowResize);
+    }
+
+    /**
+     * Exact Video-to-World Plane Synchronization.
+     * Prevents video stretching ("fatna") and oversized zoomed-in faces,
+     * while guaranteeing 100% landmark alignment in both Fit and Fill modes.
+     */
+    updateVideoProjection() {
+        const vw = this.videoElement.videoWidth;
+        const vh = this.videoElement.videoHeight;
+        if (!vw || !vh) return;
+
+        const cw = window.innerWidth;
+        const ch = window.innerHeight;
+        const videoAspect = vw / vh;
+        const screenAspect = cw / ch;
+
+        // World dimensions at z = 0
+        const distZ = this.camera.position.z;
+        const vFOV = THREE.Math.degToRad(this.camera.fov);
+        const h0 = 2 * Math.tan(vFOV / 2) * distZ;
+        const w0 = h0 * screenAspect;
+
+        if (this.fitMode === 'contain') {
+            // Fit entire camera frame inside viewport (natural face size, zero zoom/crop)
+            if (screenAspect > videoAspect) {
+                this.videoWorldH = h0;
+                this.videoWorldW = h0 * videoAspect;
+            } else {
+                this.videoWorldW = w0;
+                this.videoWorldH = w0 / videoAspect;
+            }
+        } else {
+            // Fill entire viewport cleanly without distortion
+            if (screenAspect > videoAspect) {
+                this.videoWorldW = w0;
+                this.videoWorldH = w0 / videoAspect;
+            } else {
+                this.videoWorldH = h0;
+                this.videoWorldW = h0 * videoAspect;
+            }
+        }
+
+        // Create or update background video plane placed at z = -10
+        const planeDist = distZ + 10; // camera at +5, plane at -10 => distance 15
+        const planeScale = planeDist / distZ; // 3.0x to match exact angular size at z = 0
+
+        if (!this.videoTexture) {
+            this.videoTexture = new THREE.VideoTexture(this.videoElement);
+            this.videoTexture.encoding = THREE.sRGBEncoding;
+            this.videoTexture.minFilter = THREE.LinearFilter;
+            this.videoTexture.magFilter = THREE.LinearFilter;
+        }
+
+        if (!this.videoPlane) {
+            const planeGeo = new THREE.PlaneGeometry(1, 1);
+            const planeMat = new THREE.MeshBasicMaterial({
+                map: this.videoTexture,
+                depthWrite: false
+            });
+            this.videoPlane = new THREE.Mesh(planeGeo, planeMat);
+            this.videoPlane.position.z = -10;
+            this.videoPlane.renderOrder = -1;
+            this.scene.add(this.videoPlane);
+        }
+
+        this.videoPlane.scale.set(this.videoWorldW * planeScale, this.videoWorldH * planeScale, 1);
+    }
+
+    toggleFitMode() {
+        this.fitMode = this.fitMode === 'contain' ? 'cover' : 'contain';
+        document.getElementById('fit-mode-label').textContent = this.fitMode === 'contain' ? 'Fit' : 'Fill';
+        document.getElementById('fit-mode-icon').textContent = this.fitMode === 'contain' ? '🖼️' : '⛶';
+        this.updateVideoProjection();
+        this.showToast(this.fitMode === 'contain' ? 'Camera: Natural Fit' : 'Camera: Full Screen Fill');
+    }
+
+    // =========================================================================
+    // HIGH-DETAIL 3D MINION CHARACTER BUILDER (KEVIN, STUART, BOB)
+    // =========================================================================
+
+    buildMinionEye3D(radius, irisMat) {
+        const eyeGroup = new THREE.Group();
+
+        // Outer hollow silver goggle ring (cylinder wall + rounded front torus rim)
+        const wallGeo = new THREE.CylinderGeometry(radius + 0.032, radius + 0.032, 0.09, 28, 1, true);
+        wallGeo.rotateX(Math.PI / 2);
+        const wall = new THREE.Mesh(wallGeo, this.matGoggleMetal);
+
+        const rimGeo = new THREE.TorusGeometry(radius + 0.025, 0.022, 12, 28);
+        const rim = new THREE.Mesh(rimGeo, this.matGoggleMetal);
+        rim.position.z = 0.042;
+
+        // Inner dark bezel
+        const bezelGeo = new THREE.TorusGeometry(radius + 0.004, 0.012, 8, 24);
+        const bezel = new THREE.Mesh(bezelGeo, this.matDarkRubber);
+        bezel.position.z = 0.04;
+
+        // Glossy 3D Eyeball rotated so painted iris faces +Z
+        const eyeballGeo = new THREE.SphereGeometry(radius, 24, 24);
+        const eyeball = new THREE.Mesh(eyeballGeo, irisMat);
+        eyeball.rotation.y = -Math.PI / 2; // Align sphere UV center toward +Z
+        eyeball.position.z = -0.015;
+
+        // Upper & Lower 3D Eyelids for blinking animation
+        const lidGeo = new THREE.SphereGeometry(radius + 0.006, 20, 14, 0, Math.PI * 2, 0, Math.PI * 0.52);
+        const upperLid = new THREE.Mesh(lidGeo, this.matEyelid);
+        upperLid.position.z = -0.015;
+        upperLid.rotation.x = -0.55; // Slightly relaxed open lid
+
+        eyeGroup.add(wall, rim, bezel, eyeball, upperLid);
+        eyeGroup.userData.upperLid = upperLid;
+        return eyeGroup;
+    }
+
+    buildMinionArm3D(isRight, armLen) {
+        const dir = isRight ? 1 : -1;
+        const shoulderPivot = new THREE.Group();
+
+        // Rounded shoulder cap
+        const shoulderCap = new THREE.Mesh(new THREE.SphereGeometry(0.046, 12, 12), this.matMinionSkin);
+
+        // Upper + lower sculpted yellow arm
+        const armGeo = new THREE.CylinderGeometry(0.042, 0.036, armLen, 14);
+        armGeo.translate(0, -armLen / 2, 0);
+        const armMesh = new THREE.Mesh(armGeo, this.matMinionSkin);
+
+        // Black glove cuff (gauntlet)
+        const cuffGeo = new THREE.CylinderGeometry(0.048, 0.042, 0.065, 14);
+        const cuff = new THREE.Mesh(cuffGeo, this.matDarkRubber);
+        cuff.position.y = -armLen - 0.01;
+
+        // 3D Glove Palm
+        const palm = new THREE.Mesh(new THREE.SphereGeometry(0.062, 16, 16), this.matDarkRubber);
+        palm.scale.set(1.05, 0.95, 0.85);
+        palm.position.y = -armLen - 0.065;
+
+        // 3 Articulated Fingers (Thumb + 2 fingers)
+        const makeFinger = (len, rad) => {
+            const fg = new THREE.Group();
+            const cyl = new THREE.Mesh(new THREE.CylinderGeometry(rad, rad * 0.85, len, 10), this.matDarkRubber);
+            cyl.position.y = -len / 2;
+            const tip = new THREE.Mesh(new THREE.SphereGeometry(rad * 0.85, 10, 10), this.matDarkRubber);
+            tip.position.y = -len;
+            fg.add(cyl, tip);
+            return fg;
+        };
+
+        const thumb = makeFinger(0.065, 0.02);
+        thumb.position.set(-dir * 0.048, -armLen - 0.055, 0.02);
+        thumb.rotation.z = -dir * 0.65;
+
+        const indexF = makeFinger(0.075, 0.02);
+        indexF.position.set(-dir * 0.015, -armLen - 0.1, 0.018);
+        indexF.rotation.z = -dir * 0.12;
+
+        const middleF = makeFinger(0.072, 0.02);
+        middleF.position.set(dir * 0.026, -armLen - 0.095, 0.005);
+        middleF.rotation.z = dir * 0.22;
+
+        shoulderPivot.add(shoulderCap, armMesh, cuff, palm, thumb, indexF, middleF);
+        return shoulderPivot;
+    }
+
+    buildMinionLeg3D() {
+        const hipPivot = new THREE.Group();
+
+        // Denim pant leg
+        const legGeo = new THREE.CylinderGeometry(0.072, 0.064, 0.16, 16);
+        legGeo.translate(0, -0.08, 0);
+        const pantLeg = new THREE.Mesh(legGeo, this.matDenim);
+
+        // Rolled pant cuff
+        const cuffGeo = new THREE.TorusGeometry(0.064, 0.016, 10, 18);
+        cuffGeo.rotateX(Math.PI / 2);
+        const cuff = new THREE.Mesh(cuffGeo, this.matDenim);
+        cuff.position.y = -0.155;
+
+        // Chunky 3D Boot (ankle + vamp + rounded toe + sole)
+        const ankle = new THREE.Mesh(new THREE.CylinderGeometry(0.058, 0.064, 0.07, 16), this.matBootLeather);
+        ankle.position.set(0, -0.19, 0.01);
+
+        const toe = new THREE.Mesh(new THREE.SphereGeometry(0.066, 16, 16), this.matBootLeather);
+        toe.scale.set(1.0, 0.78, 1.35);
+        toe.position.set(0, -0.225, 0.065);
+
+        const sole = new THREE.Mesh(new THREE.CylinderGeometry(0.068, 0.072, 0.022, 16), this.matDarkRubber);
+        sole.scale.set(1.0, 1.0, 1.45);
+        sole.position.set(0, -0.26, 0.05);
+
+        hipPivot.add(pantLeg, cuff, ankle, toe, sole);
+        return hipPivot;
+    }
+
+    createDetailedMinion3D(name) {
+        const minion = new THREE.Group();
+
+        let r, h, armLen, eyeCount, hairType;
+        if (name === 'kevin') {
+            r = 0.23; h = 0.56; armLen = 0.34; eyeCount = 2; hairType = 'sprout';
+        } else if (name === 'stuart') {
+            r = 0.255; h = 0.36; armLen = 0.30; eyeCount = 1; hairType = 'parted';
+        } else {
+            // Bob (short, round, cute)
+            r = 0.27; h = 0.24; armLen = 0.26; eyeCount = 2; hairType = 'bald';
+        }
+
+        // 1. Pill-shaped 3D Body
+        const torso = new THREE.Mesh(new THREE.CylinderGeometry(r, r, h, 32), this.matMinionSkin);
+        const headDome = new THREE.Mesh(new THREE.SphereGeometry(r, 32, 20, 0, Math.PI * 2, 0, Math.PI / 2), this.matMinionSkin);
+        headDome.position.y = h / 2;
+
+        // 2. Sculpted 3D Denim Overalls
+        const lowerPants = new THREE.Mesh(new THREE.CylinderGeometry(r + 0.012, r + 0.012, h * 0.45, 32), this.matDenim);
+        lowerPants.position.y = -h * 0.275;
+
+        const bottomPelvis = new THREE.Mesh(new THREE.SphereGeometry(r + 0.012, 32, 18, 0, Math.PI * 2, Math.PI / 2, Math.PI / 2), this.matDenim);
+        bottomPelvis.position.y = -h / 2;
+
+        // Curved front & back overall bibs (Cylinder arcs so they wrap 3D around body!)
+        const bibHeight = Math.max(0.18, h * 0.42);
+        const frontBibGeo = new THREE.CylinderGeometry(r + 0.016, r + 0.016, bibHeight, 24, 1, true, -0.58, 1.16);
+        const frontBib = new THREE.Mesh(frontBibGeo, this.matDenim);
+        frontBib.position.y = -h * 0.05 + bibHeight * 0.35;
+
+        const backBibGeo = new THREE.CylinderGeometry(r + 0.016, r + 0.016, bibHeight * 0.85, 24, 1, true, Math.PI - 0.52, 1.04);
+        const backBib = new THREE.Mesh(backBibGeo, this.matDenim);
+        backBib.position.y = -h * 0.05 + bibHeight * 0.28;
+
+        // Front Pocket with Gru 'G' Emblem (curved slightly forward)
+        const pocketGeo = new THREE.BoxGeometry(r * 0.72, r * 0.62, 0.025);
+        const pocket = new THREE.Mesh(pocketGeo, this.matPocket);
+        pocket.position.set(0, frontBib.position.y - 0.01, r + 0.014);
+
+        // 3D Shoulder Straps & Buttons
+        const makeOverallStrap = (side) => {
+            const sg = new THREE.Group();
+            const strapCurve = new THREE.QuadraticBezierCurve3(
+                new THREE.Vector3(side * r * 0.55, frontBib.position.y + bibHeight * 0.42, r * 0.84),
+                new THREE.Vector3(side * (r + 0.03), frontBib.position.y + bibHeight * 0.62, 0),
+                new THREE.Vector3(side * r * 0.52, backBib.position.y + bibHeight * 0.35, -r * 0.84)
+            );
+            const strapTube = new THREE.Mesh(new THREE.TubeGeometry(strapCurve, 14, 0.022, 8, false), this.matDenim);
+            const button = new THREE.Mesh(new THREE.CylinderGeometry(0.024, 0.024, 0.016, 14), this.matDarkRubber);
+            button.rotation.x = Math.PI / 2;
+            button.position.set(side * r * 0.52, frontBib.position.y + bibHeight * 0.38, r * 0.9);
+            sg.add(strapTube, button);
+            return sg;
+        };
+
+        // 3. Goggle Strap & 3D Glossy Blinking Eyes
+        const eyeY = h * 0.26 + 0.04;
+        const goggleStrap = new THREE.Mesh(new THREE.CylinderGeometry(r + 0.016, r + 0.016, 0.065, 32), this.matDarkRubber);
+        goggleStrap.position.y = eyeY;
+
+        const eyesGroup = new THREE.Group();
+        const eyeRefs = [];
+        if (eyeCount === 1) {
+            const eye = this.buildMinionEye3D(0.135, this.matEyeBrown);
+            eye.position.set(0, eyeY, r - 0.01);
+            eyesGroup.add(eye);
+            eyeRefs.push(eye);
+        } else {
+            const eyeR = r * 0.43;
+            const leftEye = this.buildMinionEye3D(eyeR, name === 'bob' ? this.matEyeGreen : this.matEyeBrown);
+            leftEye.position.set(-eyeR - 0.016, eyeY, r - 0.03);
+            const rightEye = this.buildMinionEye3D(eyeR, this.matEyeBrown);
+            rightEye.position.set(eyeR + 0.016, eyeY, r - 0.03);
+            eyesGroup.add(leftEye, rightEye);
+            eyeRefs.push(leftEye, rightEye);
+        }
+
+        // 4. 3D Sculpted Smiling Mouth (Cavity + White Teeth + Pink Tongue)
+        const mouthGroup = new THREE.Group();
+        const mouthW = name === 'bob' ? 0.11 : 0.09;
+        const mouthCavity = new THREE.Mesh(
+            new THREE.SphereGeometry(mouthW, 18, 12, 0, Math.PI * 2, Math.PI * 0.5, Math.PI * 0.5),
+            this.matMouthInside
+        );
+        mouthCavity.scale.set(1.15, 0.68, 0.55);
+
+        const teeth = new THREE.Mesh(new THREE.BoxGeometry(mouthW * 1.55, 0.026, 0.025), this.matTeeth);
+        teeth.position.set(0, -0.012, mouthW * 0.35);
+
+        const tongue = new THREE.Mesh(new THREE.SphereGeometry(mouthW * 0.42, 12, 10), this.matTongue);
+        tongue.scale.set(1.2, 0.55, 0.7);
+        tongue.position.set(0, -mouthW * 0.42, mouthW * 0.25);
+
+        mouthGroup.add(mouthCavity, teeth, tongue);
+        mouthGroup.position.set(0, eyeY - 0.155, r - 0.015);
+
+        // 5. 3D Character Hair
+        const hairGroup = new THREE.Group();
+        if (hairType === 'sprout') {
+            const offsets = [
+                [-0.03, 0.01, -0.25], [0.03, 0.01, 0.25],
+                [0, 0.03, 0.05], [-0.01, -0.02, -0.12], [0.02, -0.02, 0.18]
+            ];
+            offsets.forEach(([ox, oz, tilt]) => {
+                const curve = new THREE.QuadraticBezierCurve3(
+                    new THREE.Vector3(ox, h / 2 + r - 0.01, oz),
+                    new THREE.Vector3(ox + tilt * 0.15, h / 2 + r + 0.08, oz),
+                    new THREE.Vector3(ox + tilt * 0.32, h / 2 + r + 0.14, oz + 0.02)
+                );
+                const strand = new THREE.Mesh(new THREE.TubeGeometry(curve, 8, 0.008, 6, false), this.matDarkRubber);
+                hairGroup.add(strand);
+            });
+        } else if (hairType === 'parted') {
+            [-1, 1].forEach(side => {
+                for (let k = 0; k < 3; k++) {
+                    const curve = new THREE.QuadraticBezierCurve3(
+                        new THREE.Vector3(side * 0.015, h / 2 + r + 0.005, (k - 1) * 0.03),
+                        new THREE.Vector3(side * 0.11, h / 2 + r + 0.025, (k - 1) * 0.035),
+                        new THREE.Vector3(side * 0.19, h / 2 + r - 0.04, (k - 1) * 0.03)
+                    );
+                    const strand = new THREE.Mesh(new THREE.TubeGeometry(curve, 8, 0.009, 6, false), this.matDarkRubber);
+                    hairGroup.add(strand);
+                }
+            });
+        }
+
+        // 6. Articulated Arms & Legs (Properly positioned outside body & below pelvis!)
+        const leftArm = this.buildMinionArm3D(false, armLen);
+        leftArm.position.set(-(r + 0.035), -h * 0.02, 0.01);
+        leftArm.rotation.z = 0.28;
+
+        const rightArm = this.buildMinionArm3D(true, armLen);
+        rightArm.position.set(r + 0.035, -h * 0.02, 0.01);
+        rightArm.rotation.z = -0.28;
+
+        // Give Bob a cute 3D Banana in his right hand!
+        if (name === 'bob') {
+            const bCurve = new THREE.QuadraticBezierCurve3(
+                new THREE.Vector3(0, 0, 0),
+                new THREE.Vector3(0.06, 0.09, 0.02),
+                new THREE.Vector3(0.01, 0.19, 0.04)
+            );
+            const banana = new THREE.Mesh(new THREE.TubeGeometry(bCurve, 10, 0.026, 8, false), this.matBanana);
+            banana.position.set(0, -armLen - 0.07, 0.04);
+            banana.rotation.z = -0.5;
+            rightArm.add(banana);
+        }
+
+        const legY = -(h / 2 + r * 0.82);
+        const leftLeg = this.buildMinionLeg3D();
+        leftLeg.position.set(-r * 0.38, legY, 0);
+
+        const rightLeg = this.buildMinionLeg3D();
+        rightLeg.position.set(r * 0.38, legY, 0);
+
+        minion.add(
+            torso, headDome, lowerPants, bottomPelvis,
+            frontBib, backBib, pocket,
+            makeOverallStrap(-1), makeOverallStrap(1),
+            goggleStrap, eyesGroup, mouthGroup, hairGroup,
+            leftArm, rightArm, leftLeg, rightLeg
+        );
+
+        minion.userData = {
+            name,
+            leftArm,
+            rightArm,
+            leftLeg,
+            rightLeg,
+            eyes: eyeRefs,
+            baseY: 0,
+            baseX: 0
+        };
+
+        // Balanced scale so all 3 fit nicely on top of the user's head
+        minion.scale.set(0.68, 0.68, 0.68);
+        return minion;
+    }
+
+    // =========================================================================
+    // HOLLOW, SHINY 3D MINION GOGGLES FOR THE USER
+    // =========================================================================
+
+    createMinionGogglesMesh() {
+        const group = new THREE.Group();
+        const gRadius = 0.64;
+        const gDepth = 0.34;
+        const eyeOffset = 0.72;
+
+        // Hollow Open-Ended Metallic Cylinder Walls (So user's eyes are clearly visible!)
+        const wallGeo = new THREE.CylinderGeometry(gRadius, gRadius, gDepth, 36, 1, true);
+        wallGeo.rotateX(Math.PI / 2);
+
+        const leftWall = new THREE.Mesh(wallGeo, this.matGoggleMetal);
+        leftWall.position.set(-eyeOffset, 0, 0);
+
+        const rightWall = new THREE.Mesh(wallGeo, this.matGoggleMetal);
+        rightWall.position.set(eyeOffset, 0, 0);
+
+        // Front & Back Rounded Metallic Torus Rims
+        const rimGeo = new THREE.TorusGeometry(gRadius, 0.075, 16, 36);
+        const leftFrontRim = new THREE.Mesh(rimGeo, this.matGoggleMetal);
+        leftFrontRim.position.set(-eyeOffset, 0, gDepth / 2);
+        const rightFrontRim = new THREE.Mesh(rimGeo, this.matGoggleMetal);
+        rightFrontRim.position.set(eyeOffset, 0, gDepth / 2);
+
+        const backRimGeo = new THREE.TorusGeometry(gRadius, 0.055, 12, 32);
+        const leftBackRim = new THREE.Mesh(backRimGeo, this.matDarkRubber);
+        leftBackRim.position.set(-eyeOffset, 0, -gDepth / 2);
+        const rightBackRim = new THREE.Mesh(backRimGeo, this.matDarkRubber);
+        rightBackRim.position.set(eyeOffset, 0, -gDepth / 2);
+
+        // Subtle Clear Protective Glass Lenses
+        const lensMat = new THREE.MeshPhysicalMaterial({
+            color: 0xe0f2fe,
+            metalness: 0.1,
+            roughness: 0.05,
+            transparent: true,
+            opacity: 0.24,
+            side: THREE.DoubleSide
+        });
+        const lensGeo = new THREE.CircleGeometry(gRadius - 0.05, 32);
+        const leftLens = new THREE.Mesh(lensGeo, lensMat);
+        leftLens.position.set(-eyeOffset, 0, gDepth / 2 - 0.04);
+        const rightLens = new THREE.Mesh(lensGeo, lensMat);
+        rightLens.position.set(eyeOffset, 0, gDepth / 2 - 0.04);
+
+        // Metallic Bridge Hinge
+        const bridge = new THREE.Mesh(new THREE.CylinderGeometry(0.085, 0.085, 0.24, 16), this.matGoggleMetal);
+        bridge.rotation.z = Math.PI / 2;
+        bridge.position.set(0, 0.03, gDepth / 4);
+
+        // Side Strap Brackets & Thick Black Elastic Head Strap
+        const bracketGeo = new THREE.BoxGeometry(0.16, 0.34, 0.18);
+        const leftBracket = new THREE.Mesh(bracketGeo, this.matGoggleMetal);
+        leftBracket.position.set(-(eyeOffset + gRadius + 0.06), 0, -0.02);
+        const rightBracket = new THREE.Mesh(bracketGeo, this.matGoggleMetal);
+        rightBracket.position.set(eyeOffset + gRadius + 0.06, 0, -0.02);
+
+        const strapGeo = new THREE.BoxGeometry(0.07, 0.34, 2.3);
+        const leftStrap = new THREE.Mesh(strapGeo, this.matDarkRubber);
+        leftStrap.position.set(-(eyeOffset + gRadius + 0.1), 0, -1.1);
+        const rightStrap = new THREE.Mesh(strapGeo, this.matDarkRubber);
+        rightStrap.position.set(eyeOffset + gRadius + 0.1, 0, -1.1);
+
+        // Industrial Rivets on outer rings
+        const rivetGeo = new THREE.CylinderGeometry(0.035, 0.035, 0.05, 10);
+        for (let i = 0; i < 6; i++) {
+            const angle = (i / 6) * Math.PI * 2;
+            const rx = Math.cos(angle) * (gRadius + 0.05);
+            const ry = Math.sin(angle) * (gRadius + 0.05);
+
+            const rL = new THREE.Mesh(rivetGeo, this.matDarkRubber);
+            rL.position.set(-eyeOffset + rx, ry, gDepth * 0.25);
+            rL.rotation.z = angle + Math.PI / 2;
+
+            const rR = new THREE.Mesh(rivetGeo, this.matDarkRubber);
+            rR.position.set(eyeOffset + rx, ry, gDepth * 0.25);
+            rR.rotation.z = angle + Math.PI / 2;
+
+            group.add(rL, rR);
+        }
+
+        group.add(
+            leftWall, rightWall,
+            leftFrontRim, rightFrontRim,
+            leftBackRim, rightBackRim,
+            leftLens, rightLens,
+            bridge, leftBracket, rightBracket,
+            leftStrap, rightStrap
+        );
+
+        return group;
+    }
+
+    // =========================================================================
+    // STANDARD AR GLASSES BUILDER (8 SHAPES + COLORS + STICKERS)
+    // =========================================================================
+
+    createStandardGlassesMesh(type) {
+        const group = new THREE.Group();
+        const fColor = this.frameColors[this.currentFrameColorIndex].hex;
+        const lConf = this.lensColors[this.currentLensColorIndex];
+
+        const matFrame = new THREE.MeshStandardMaterial({
+            color: fColor,
+            roughness: 0.22,
+            metalness: 0.55,
+            side: THREE.DoubleSide
+        });
+        const matLens = new THREE.MeshPhysicalMaterial({
+            color: lConf.hex,
+            metalness: 0.08,
+            roughness: 0.06,
+            transparent: true,
+            opacity: lConf.opacity,
+            side: THREE.DoubleSide
+        });
+
+        let w = 0.65, h = 0.45, r = 0.15;
+        const thick = 0.11;
+        if (type === 'round') { w = 0.62; h = 0.62; r = 0.62; }
+        else if (type === 'square') { w = 0.65; h = 0.46; r = 0.14; }
+        else if (type === 'aviator') { w = 0.68; h = 0.62; }
+        else if (type === 'cat-eye') { w = 0.68; h = 0.52; }
+        else if (type === 'oval') { w = 0.68; h = 0.48; r = 0.48; }
+        else if (type === 'rectangular') { w = 0.68; h = 0.36; r = 0.09; }
+        else if (type === 'heart') { w = 0.68; h = 0.58; }
+        else if (type === 'hexagon') { w = 0.68; h = 0.50; }
+
+        const frameShape = new THREE.Shape();
+        this.drawPath(frameShape, type, w, h, r, 0, false);
+
+        const holePath = new THREE.Path();
+        this.drawPath(holePath, type, w, h, r, thick, true);
+        frameShape.holes.push(holePath);
+
+        const lensShape = new THREE.Shape();
+        this.drawPath(lensShape, type, w, h, r, thick - 0.025, false);
+
+        const frameGeo = new THREE.ExtrudeGeometry(frameShape, {
+            depth: 0.09, bevelEnabled: true, bevelSegments: 3, bevelSize: 0.018, bevelThickness: 0.018
+        });
+        const lensGeo = new THREE.ExtrudeGeometry(lensShape, { depth: 0.025, bevelEnabled: false });
+
+        const rf = new THREE.Mesh(frameGeo, matFrame); rf.position.set(0.72, 0, 0);
+        const rl = new THREE.Mesh(lensGeo, matLens); rl.position.set(0.72, 0, 0.03);
+
+        const lf = new THREE.Mesh(frameGeo, matFrame); lf.position.set(-0.72, 0, 0); lf.scale.set(-1, 1, 1);
+        const ll = new THREE.Mesh(lensGeo, matLens); ll.position.set(-0.72, 0, 0.03); ll.scale.set(-1, 1, 1);
+
+        // Curved Nose Bridge
+        let by = (type === 'round' || type === 'oval') ? 0.04 : (type === 'aviator' ? 0.36 : 0.16);
+        const bridgeCurve = new THREE.QuadraticBezierCurve3(
+            new THREE.Vector3(-0.72 + w - 0.05, by, 0.04),
+            new THREE.Vector3(0, by + 0.16, 0.14),
+            new THREE.Vector3(0.72 - w + 0.05, by, 0.04)
+        );
+        const bridge = new THREE.Mesh(new THREE.TubeGeometry(bridgeCurve, 10, 0.042, 8, false), matFrame);
+
+        // Temples (Arms)
+        const armGeo = new THREE.BoxGeometry(0.07, 0.075, 2.3);
+        const la = new THREE.Mesh(armGeo, matFrame); la.position.set(-1.42, 0.14, -1.05);
+        const ra = new THREE.Mesh(armGeo, matFrame); ra.position.set(1.42, 0.14, -1.05);
+
+        group.add(rf, rl, lf, ll, bridge, la, ra);
+
+        // Optional Cartoon Stickers
+        const cartoon = this.cartoons[this.currentCartoonIndex];
+        if (cartoon !== '🚫') {
+            const tex = this.getCartoonTexture(cartoon);
+            if (tex) {
+                const mat = new THREE.MeshBasicMaterial({ map: tex, transparent: true, side: THREE.DoubleSide });
+                const sideGeo = new THREE.PlaneGeometry(0.32, 0.32);
+                const ls = new THREE.Mesh(sideGeo, mat); ls.position.set(-1.48, 0.14, -0.25); ls.rotation.set(0, Math.PI / 2, 0.15);
+                const rs = new THREE.Mesh(sideGeo, mat); rs.position.set(1.48, 0.14, -0.25); rs.rotation.set(0, -Math.PI / 2, -0.15);
+
+                const topGeo = new THREE.PlaneGeometry(0.42, 0.42);
+                const lt = new THREE.Mesh(topGeo, mat); lt.position.set(-0.72, h + 0.16, 0.05);
+                const rt = new THREE.Mesh(topGeo, mat); rt.position.set(0.72, h + 0.16, 0.05);
+                group.add(ls, rs, lt, rt);
+            }
+        }
+
+        return group;
+    }
+
+    /**
+     * Attaches the 3D Minion Squad (Stuart, Kevin, Bob) onto the crown of the head.
+     */
+    attachMinionSquad(group) {
+        const squadGroup = new THREE.Group();
+
+        const kevin = this.createDetailedMinion3D('kevin');
+        kevin.userData.baseX = 0;
+        kevin.userData.baseY = 1.48;
+        kevin.position.set(0, kevin.userData.baseY, -0.18);
+
+        const stuart = this.createDetailedMinion3D('stuart');
+        stuart.userData.baseX = -0.78;
+        stuart.userData.baseY = 1.32;
+        stuart.position.set(stuart.userData.baseX, stuart.userData.baseY, -0.12);
+        stuart.rotation.y = 0.25;
+
+        const bob = this.createDetailedMinion3D('bob');
+        bob.userData.baseX = 0.78;
+        bob.userData.baseY = 1.24;
+        bob.position.set(bob.userData.baseX, bob.userData.baseY, -0.12);
+        bob.rotation.y = -0.25;
+
+        squadGroup.add(stuart, kevin, bob);
+        group.add(squadGroup);
+        group.userData.minions = [stuart, kevin, bob];
+    }
+
+    rebuildGlasses() {
+        const shapeId = this.shapes[this.currentShapeIndex].id;
+
+        for (let i = 0; i < this.MAX_FACES; i++) {
+            const inst = this.glassInstances[i];
+            const oldMesh = inst.mesh;
+
+            const mesh = (this.minionsEnabled && this.useMinionGoggles)
+                ? this.createMinionGogglesMesh()
+                : this.createStandardGlassesMesh(shapeId);
+
+            if (this.minionsEnabled) {
+                this.attachMinionSquad(mesh);
+            }
+
+            mesh.visible = false;
+            this.scene.add(mesh);
+
+            if (oldMesh) {
+                if (oldMesh.visible) {
+                    mesh.position.copy(oldMesh.position);
+                    mesh.quaternion.copy(oldMesh.quaternion);
+                    mesh.scale.copy(oldMesh.scale);
+                    mesh.visible = true;
+                }
+                this.scene.remove(oldMesh);
+            }
+            inst.mesh = mesh;
+        }
+    }
+
+    // --- 2D Shape Paths for ExtrudeGeometry ---
+    drawPath(s, t, w, h, r, o, hole) {
+        const dw = w - o, dh = h - o, dr = Math.max(0.01, r - o);
+        if (['round', 'square', 'rectangular', 'oval'].includes(t)) hole ? this.drawRectCW(s, dw, dh, dr) : this.drawRectCCW(s, dw, dh, dr);
+        else if (t === 'aviator') hole ? this.drawAviatorCW(s, dw, dh) : this.drawAviatorCCW(s, dw, dh);
+        else if (t === 'cat-eye') hole ? this.drawCatEyeCW(s, dw, dh) : this.drawCatEyeCCW(s, dw, dh);
+        else if (t === 'heart') hole ? this.drawHeartCW(s, dw, dh) : this.drawHeartCCW(s, dw, dh);
+        else if (t === 'hexagon') hole ? this.drawHexagonCW(s, dw, dh) : this.drawHexagonCCW(s, dw, dh);
+    }
+
+    drawRectCCW(s, w, h, r) {
+        s.moveTo(-w, h - r); s.lineTo(-w, -h + r); s.quadraticCurveTo(-w, -h, -w + r, -h);
+        s.lineTo(w - r, -h); s.quadraticCurveTo(w, -h, w, -h + r); s.lineTo(w, h - r);
+        s.quadraticCurveTo(w, h, w - r, h); s.lineTo(-w + r, h); s.quadraticCurveTo(-w, h, -w, h - r);
+    }
+    drawRectCW(p, w, h, r) {
+        p.moveTo(-w, h - r); p.quadraticCurveTo(-w, h, -w + r, h); p.lineTo(w - r, h);
+        p.quadraticCurveTo(w, h, w, h - r); p.lineTo(w, -h + r); p.quadraticCurveTo(w, -h, w - r, -h);
+        p.lineTo(-w + r, -h); p.quadraticCurveTo(-w, -h, -w, -h + r); p.lineTo(-w, h - r);
+    }
+    drawAviatorCCW(s, w, h) {
+        s.moveTo(-w * 0.8, h); s.lineTo(w * 0.5, h); s.quadraticCurveTo(w, h, w, h * 0.5);
+        s.lineTo(w, -h * 0.3); s.quadraticCurveTo(w, -h * 1.1, 0, -h * 1.1);
+        s.quadraticCurveTo(-w * 0.8, -h * 1.1, -w * 0.9, -h * 0.3); s.lineTo(-w * 0.9, h * 0.5);
+        s.quadraticCurveTo(-w * 0.9, h, -w * 0.8, h);
+    }
+    drawAviatorCW(s, w, h) {
+        s.moveTo(-w * 0.8, h); s.quadraticCurveTo(-w * 0.9, h, -w * 0.9, h * 0.5);
+        s.lineTo(-w * 0.9, -h * 0.3); s.quadraticCurveTo(-w * 0.8, -h * 1.1, 0, -h * 1.1);
+        s.quadraticCurveTo(w, -h * 1.1, w, -h * 0.3); s.lineTo(w, h * 0.5);
+        s.quadraticCurveTo(w, h, w * 0.5, h); s.lineTo(-w * 0.8, h);
+    }
+    drawCatEyeCCW(s, w, h) {
+        s.moveTo(-w * 0.8, h * 0.6); s.quadraticCurveTo(0, h * 0.7, w * 0.6, h * 1.0);
+        s.quadraticCurveTo(w * 1.1, h * 1.1, w, h * 0.5); s.lineTo(w * 0.9, -h * 0.5);
+        s.quadraticCurveTo(w * 0.8, -h, 0, -h); s.quadraticCurveTo(-w * 0.9, -h, -w * 0.9, -h * 0.5);
+        s.lineTo(-w * 0.8, h * 0.6);
+    }
+    drawCatEyeCW(s, w, h) {
+        s.moveTo(-w * 0.8, h * 0.6); s.lineTo(-w * 0.9, -h * 0.5); s.quadraticCurveTo(-w * 0.9, -h, 0, -h);
+        s.quadraticCurveTo(w * 0.8, -h, w * 0.9, -h * 0.5); s.lineTo(w, h * 0.5);
+        s.quadraticCurveTo(w * 1.1, h * 1.1, w * 0.6, h * 1.0); s.quadraticCurveTo(0, h * 0.7, -w * 0.8, h * 0.6);
+    }
+    drawHeartCCW(s, w, h) {
+        s.moveTo(0, -h); s.bezierCurveTo(w * 0.5, -h * 0.5, w, -h * 0.3, w, h * 0.2);
+        s.bezierCurveTo(w, h * 0.9, w * 0.2, h * 0.9, 0, h * 0.4);
+        s.bezierCurveTo(-w * 0.2, h * 0.9, -w, h * 0.9, -w, h * 0.2);
+        s.bezierCurveTo(-w, -h * 0.3, -w * 0.5, -h * 0.5, 0, -h);
+    }
+    drawHeartCW(s, w, h) {
+        s.moveTo(0, -h); s.bezierCurveTo(-w * 0.5, -h * 0.5, -w, -h * 0.3, -w, h * 0.2);
+        s.bezierCurveTo(-w, h * 0.9, -w * 0.2, h * 0.9, 0, h * 0.4);
+        s.bezierCurveTo(w * 0.2, h * 0.9, w, h * 0.9, w, h * 0.2);
+        s.bezierCurveTo(w, -h * 0.3, w * 0.5, -h * 0.5, 0, -h);
+    }
+    drawHexagonCCW(s, w, h) {
+        s.moveTo(-w * 0.5, h); s.lineTo(w * 0.5, h); s.lineTo(w, 0); s.lineTo(w * 0.5, -h);
+        s.lineTo(-w * 0.5, -h); s.lineTo(-w, 0); s.lineTo(-w * 0.5, h);
+    }
+    drawHexagonCW(s, w, h) {
+        s.moveTo(-w * 0.5, h); s.lineTo(-w, 0); s.lineTo(-w * 0.5, -h); s.lineTo(w * 0.5, -h);
+        s.lineTo(w, 0); s.lineTo(w * 0.5, h); s.lineTo(-w * 0.5, h);
+    }
+
+    getCartoonTexture(emoji) {
+        if (!emoji || emoji === '🚫') return null;
+        const c = document.createElement('canvas');
+        c.width = 128; c.height = 128;
+        const x = c.getContext('2d');
+        x.clearRect(0, 0, 128, 128);
+        x.font = '96px serif';
+        x.textAlign = 'center';
+        x.textBaseline = 'middle';
+        x.fillText(emoji, 64, 68);
+        const t = new THREE.CanvasTexture(c);
+        t.needsUpdate = true;
+        return t;
+    }
+
+    // =========================================================================
+    // UI INTERACTION HANDLERS
+    // =========================================================================
+
+    selectShape(idx) {
+        this.currentShapeIndex = idx;
+        this.hasAutoSelectedShape = true;
+        if (this.minionsEnabled && this.useMinionGoggles) {
+            this.useMinionGoggles = false;
+            this.updateMinionUI();
+        }
+        document.querySelectorAll('.shape-pill').forEach(el => {
+            const active = Number(el.dataset.shapeIdx) === idx;
+            el.classList.toggle('active', active);
+            el.classList.toggle('text-zinc-200', !active);
+        });
+        this.rebuildGlasses();
+        this.showToast(`Frame: ${this.shapes[idx].label}`);
+    }
+
+    selectFrameColor(idx) {
+        this.currentFrameColorIndex = idx;
+        document.querySelectorAll('.fcolor-btn').forEach(el => {
+            const active = Number(el.dataset.fcolorIdx) === idx;
+            el.className = `fcolor-btn w-7 h-7 rounded-full border-2 shrink-0 transition transform active:scale-90 ${active ? 'border-white scale-110 ring-2 ring-white/40' : 'border-white/25'}`;
+        });
+        this.rebuildGlasses();
+    }
+
+    selectLensColor(idx) {
+        this.currentLensColorIndex = idx;
+        document.querySelectorAll('.lcolor-btn').forEach(el => {
+            const active = Number(el.dataset.lcolorIdx) === idx;
+            el.className = `lcolor-btn w-7 h-7 rounded-full border-2 shrink-0 transition transform active:scale-90 ${active ? 'border-white scale-110 ring-2 ring-white/40' : 'border-white/25'}`;
+        });
+        this.rebuildGlasses();
+    }
+
+    selectCartoon(idx) {
+        this.currentCartoonIndex = idx;
+        document.querySelectorAll('.sticker-pill').forEach(el => {
+            el.classList.toggle('active', Number(el.dataset.stickerIdx) === idx);
+        });
+        this.rebuildGlasses();
+        this.showToast(idx === 0 ? 'Stickers Removed' : `Sticker: ${this.cartoons[idx]}`);
+    }
+
+    toggleMinions() {
+        this.minionsEnabled = !this.minionsEnabled;
+        this.updateMinionUI();
+        if (this.minionsEnabled) {
+            this.setTab('minions');
+            this.toggleDrawer(true);
+            this.showToast('🍌 Minions Party ON! Tap screen to hide bar');
+        } else {
+            this.showToast('Party Mode OFF');
+        }
+        this.rebuildGlasses();
+    }
+
+    toggleMinionGoggles() {
+        this.useMinionGoggles = !this.useMinionGoggles;
+        this.updateMinionUI();
+        if (this.minionsEnabled) {
+            this.rebuildGlasses();
+        }
+        this.showToast(this.useMinionGoggles ? '🥽 Minion Goggles ON' : '👓 Regular Glasses with Minions');
+    }
+
+    selectMinionAnim(animId) {
+        this.currentMinionAnim = animId;
+        if (!this.minionsEnabled) {
+            this.minionsEnabled = true;
+            this.updateMinionUI();
+            this.rebuildGlasses();
+        }
+        document.querySelectorAll('.anim-pill').forEach(el => {
+            const active = el.dataset.animId === animId;
+            el.classList.toggle('active', active);
+            el.classList.toggle('text-zinc-200', !active);
+        });
+        const animObj = this.minionAnimations.find(a => a.id === animId);
+        if (animObj) this.showToast(`${animObj.icon} Dance: ${animObj.label}`);
+    }
+
+    updateMinionUI() {
+        const bottomBtn = document.getElementById('btn-party-bottom');
+        const bottomLabel = document.getElementById('party-bottom-label');
+        const toggleBtn = document.getElementById('btn-party-toggle');
+        const toggleText = document.getElementById('party-toggle-text');
+        const gogglesText = document.getElementById('goggles-toggle-text');
+
+        if (bottomBtn) bottomBtn.classList.toggle('active', this.minionsEnabled);
+        if (bottomLabel) bottomLabel.textContent = this.minionsEnabled ? 'Stop' : 'Party';
+
+        if (toggleBtn) toggleBtn.classList.toggle('active', this.minionsEnabled);
+        if (toggleText) toggleText.textContent = this.minionsEnabled ? 'Stop Party' : 'Start Party';
+
+        if (gogglesText) gogglesText.textContent = this.useMinionGoggles ? 'Goggles: ON' : 'Goggles: OFF';
+    }
+
+    // =========================================================================
+    // PHOTO & VIDEO CAPTURE
+    // =========================================================================
+
+    takeSnapshot() {
+        // Trigger visual flash
+        this.flashOverlay.style.opacity = '0.85';
+        setTimeout(() => { this.flashOverlay.style.opacity = '0'; }, 120);
+
+        const tempCanvas = document.createElement('canvas');
+        tempCanvas.width = this.canvasElement.width;
+        tempCanvas.height = this.canvasElement.height;
+        const ctx = tempCanvas.getContext('2d');
+        ctx.translate(tempCanvas.width, 0);
+        ctx.scale(-1, 1);
+        ctx.drawImage(this.canvasElement, 0, 0);
+
+        const link = document.createElement('a');
+        link.download = `ar-studio-photo-${Date.now()}.png`;
+        link.href = tempCanvas.toDataURL('image/png');
+        link.click();
+        this.showToast('📸 Photo Saved!');
+    }
+
+    toggleRecording() {
+        if (this.isRecording) this.stopRecording();
+        else this.startRecording();
+    }
+
+    startRecording() {
+        try {
+            const canvasStream = this.canvasElement.captureStream(30);
+            if (this.audioStream && this.audioStream.getAudioTracks().length > 0) {
+                canvasStream.addTrack(this.audioStream.getAudioTracks()[0]);
+            }
+
+            let options = { mimeType: 'video/webm' };
+            if (!MediaRecorder.isTypeSupported('video/webm')) {
+                options = MediaRecorder.isTypeSupported('video/mp4') ? { mimeType: 'video/mp4' } : {};
+            }
+
+            this.mediaRecorder = new MediaRecorder(canvasStream, options);
+            this.recordedChunks = [];
+            this.mediaRecorder.ondataavailable = (e) => {
+                if (e.data && e.data.size > 0) this.recordedChunks.push(e.data);
+            };
+            this.mediaRecorder.onstop = () => this.downloadVideo();
+            this.mediaRecorder.start();
+
+            this.isRecording = true;
+            this.recStartTime = Date.now();
+            this.recordBtn.classList.add('recording-ring');
+            this.recordInner.classList.remove('rounded-full');
+            this.recordInner.classList.add('rounded-md', 'scale-50');
+            this.recTimerBadge.classList.remove('hidden');
+
+            this.recTimerInterval = setInterval(() => {
+                const secs = Math.floor((Date.now() - this.recStartTime) / 1000);
+                const mm = String(Math.floor(secs / 60)).padStart(2, '0');
+                const ss = String(secs % 60).padStart(2, '0');
+                this.recTimerText.textContent = `${mm}:${ss}`;
+            }, 250);
+
+            this.showToast('🔴 Recording Started');
+        } catch (e) {
+            console.error(e);
+            this.showToast('⚠️ Video recording not supported on this browser');
+        }
+    }
+
+    stopRecording() {
+        if (this.mediaRecorder && this.isRecording) {
+            this.mediaRecorder.stop();
+            this.isRecording = false;
+            clearInterval(this.recTimerInterval);
+            this.recordBtn.classList.remove('recording-ring');
+            this.recordInner.classList.add('rounded-full');
+            this.recordInner.classList.remove('rounded-md', 'scale-50');
+            this.recTimerBadge.classList.add('hidden');
+            this.recTimerText.textContent = '00:00';
+        }
+    }
+
+    downloadVideo() {
+        const blob = new Blob(this.recordedChunks, { type: this.mediaRecorder.mimeType || 'video/webm' });
+        const url = URL.createObjectURL(blob);
+        const a = document.createElement('a');
+        a.style.display = 'none';
+        a.href = url;
+        a.download = `ar-studio-video-${Date.now()}.webm`;
+        document.body.appendChild(a);
+        a.click();
+        setTimeout(() => {
+            document.body.removeChild(a);
+            URL.revokeObjectURL(url);
+        }, 150);
+        this.showToast('🎬 Video Downloaded!');
+    }
+
+    // =========================================================================
+    // 4 CHOREOGRAPHED MINION ANIMATIONS + EYE BLINKING
+    // =========================================================================
+
+    animateMinions(minions, timeSec, faceIndex) {
+        const mode = this.currentMinionAnim;
+
+        minions.forEach((m, idx) => {
+            const { leftArm, rightArm, leftLeg, rightLeg, eyes, baseY, baseX } = m.userData;
+            const phase = faceIndex * 1.7 + idx * 0.9;
+
+            // Reset neutral transforms
+            m.position.x = baseX;
+            m.rotation.set(0, idx === 0 ? 0.25 : (idx === 2 ? -0.25 : 0), 0);
+            leftArm.rotation.set(0, 0, 0.28);
+            rightArm.rotation.set(0, 0, -0.28);
+            leftLeg.rotation.set(0, 0, 0);
+            rightLeg.rotation.set(0, 0, 0);
+
+            // Realistic periodic blinking for every Minion
+            const blinkCycle = (timeSec * 0.7 + phase) % 3.4;
+            const isBlinking = blinkCycle > 3.22;
+            if (eyes) {
+                eyes.forEach(eye => {
+                    if (eye.userData.upperLid) {
+                        eye.userData.upperLid.rotation.x = isBlinking ? 0.55 : -0.55;
+                    }
+                });
+            }
+
+            if (mode === 'disco') {
+                // 1. Disco Groove: Synchronized side-to-side hip sway, alternating arm pumps & marching feet
+                const beat = timeSec * 5.2 + faceIndex;
+                const hop = Math.abs(Math.sin(beat));
+                m.position.y = baseY + hop * 0.14;
+                m.rotation.z = Math.sin(beat * 0.5) * 0.18;
+                m.rotation.y += Math.sin(beat * 0.5) * 0.22;
+
+                // Point up & pump arms alternately
+                leftArm.rotation.z = 1.65 + Math.sin(beat) * 0.85;
+                leftArm.rotation.x = Math.cos(beat) * 0.25;
+                rightArm.rotation.z = -1.65 + Math.sin(beat) * 0.85;
+                rightArm.rotation.x = -Math.cos(beat) * 0.25;
+
+                // Marching legs
+                leftLeg.rotation.x = Math.sin(beat) * 0.55;
+                rightLeg.rotation.x = -Math.sin(beat) * 0.55;
+
+            } else if (mode === 'wave') {
+                // 2. Crowd Wave: Sequential jump & double-arm cheer across Stuart -> Kevin -> Bob
+                const waveT = (timeSec * 3.8 - idx * 0.75);
+                const pulse = Math.max(0, Math.sin(waveT));
+                const jump = Math.pow(pulse, 1.5);
+
+                m.position.y = baseY + jump * 0.42;
+                m.rotation.z = Math.sin(timeSec * 3 + idx) * 0.08;
+
+                // Cheer arms high during jump peak
+                leftArm.rotation.z = 0.35 + jump * 2.45;
+                rightArm.rotation.z = -0.35 - jump * 2.45;
+
+                // Happy mid-air leg kick outward
+                leftLeg.rotation.z = jump * 0.48;
+                rightLeg.rotation.z = -jump * 0.48;
+
+            } else if (mode === 'spin') {
+                // 3. Banana Spin: 360-degree twirls, bouncing hops, outstretched arms
+                const spinT = timeSec * 4.5 + idx * 1.1;
+                const bounce = Math.abs(Math.sin(spinT));
+
+                m.position.y = baseY + bounce * 0.26;
+                m.rotation.y = timeSec * 4.2 + idx * 1.6; // Full 360 twirl
+                m.rotation.x = Math.sin(spinT) * 0.14;
+
+                leftArm.rotation.z = 1.8 + Math.sin(spinT * 2) * 0.4;
+                rightArm.rotation.z = -1.8 - Math.sin(spinT * 2) * 0.4;
+                leftLeg.rotation.x = Math.sin(spinT * 2) * 0.4;
+                rightLeg.rotation.x = -Math.sin(spinT * 2) * 0.4;
+
+            } else if (mode === 'rock') {
+                // 4. Rockstar: Fast headbanging, air-guitar strumming & rhythmic stomp
+                const rockT = timeSec * 8.5 + idx * 0.6;
+                const stomp = Math.abs(Math.sin(rockT * 0.5));
+
+                m.position.y = baseY + stomp * 0.16;
+                m.rotation.x = Math.sin(rockT) * 0.24; // Headbang forward/back
+                m.rotation.z = Math.cos(rockT * 0.5) * 0.14;
+
+                // Air guitar pose (left arm fret, right arm fast strum)
+                leftArm.rotation.z = 1.25;
+                leftArm.rotation.x = -0.55;
+                rightArm.rotation.z = -0.65;
+                rightArm.rotation.x = -0.5 + Math.sin(rockT * 1.4) * 0.65;
+
+                // Wide power stance stomp
+                leftLeg.rotation.z = 0.22;
+                rightLeg.rotation.z = -0.22;
+                leftLeg.rotation.x = stomp * 0.3;
+            }
+        });
+    }
+
+    // =========================================================================
+    // RENDER & FACE TRACKING LOOP
+    // =========================================================================
+
+    onWindowResize() {
+        this.camera.aspect = window.innerWidth / window.innerHeight;
+        this.camera.updateProjectionMatrix();
+        this.renderer.setSize(window.innerWidth, window.innerHeight);
+        this.updateVideoProjection();
+    }
+
+    animate() {
+        requestAnimationFrame(this.animate);
+        const timeSec = performance.now() * 0.001;
+
+        // Non-blocking AI detection lock (prevents frame freeze / tearing!)
+        if (this.videoElement.readyState >= 2 && !this.isDetecting && this.faceMesh) {
+            this.isDetecting = true;
+            this.faceMesh.send({ image: this.videoElement })
+                .catch(err => console.warn('FaceMesh frame error:', err))
+                .finally(() => { this.isDetecting = false; });
+        }
+
+        // Smooth interpolation & Minion animations at 60 FPS
+        for (let i = 0; i < this.MAX_FACES; i++) {
+            const inst = this.glassInstances[i];
+            if (inst.mesh && inst.mesh.visible) {
+                inst.mesh.position.lerp(inst.targetPosition, this.lerpFactor);
+                inst.mesh.scale.lerp(inst.targetScale, this.lerpFactor);
+                inst.mesh.quaternion.slerp(inst.targetQuaternion, this.lerpFactor);
+
+                if (inst.mesh.userData.minions) {
+                    this.animateMinions(inst.mesh.userData.minions, timeSec, i);
+                }
+            }
+        }
+
+        this.renderer.render(this.scene, this.camera);
+    }
+
+    /**
+     * Converts normalized MediaPipe landmark (0..1) into exact 3D world space
+     * synchronized with the unstretched videoPlane.
+     */
+    getWorldPoint(p) {
+        if (!p || p.x === undefined || p.y === undefined || p.z === undefined) {
+            return new THREE.Vector3();
+        }
+        return new THREE.Vector3(
+            (p.x - 0.5) * this.videoWorldW,
+            -(p.y - 0.5) * this.videoWorldH,
+            -p.z * this.videoWorldW
+        );
+    }
+
+    onFaceResults(results) {
+        const faces = results.multiFaceLandmarks || [];
+        const activeCount = Math.min(faces.length, this.MAX_FACES);
+        this.faceCounter.textContent = `${activeCount}/${this.MAX_FACES} ${activeCount === 1 ? 'Face' : 'Faces'}`;
+
+        // Hide all first
+        for (let i = 0; i < this.MAX_FACES; i++) {
+            const inst = this.glassInstances[i];
+            if (inst.mesh) inst.mesh.visible = false;
+            if (i >= activeCount) inst.hasInitializedTransform = false;
+        }
+
+        for (let i = 0; i < activeCount; i++) {
+            const lm = faces[i];
+            const inst = this.glassInstances[i];
+            if (!inst.mesh) continue;
+
+            // Critical landmarks check
+            if (!lm[168] || !lm[152] || !lm[10] || !lm[33] || !lm[263] || !lm[454] || !lm[234]) continue;
+
+            inst.mesh.visible = true;
+
+            // 1. Anchor position at nose bridge (168)
+            const pNose = this.getWorldPoint(lm[168]);
+            inst.targetPosition.copy(pNose);
+
+            // 2. 3D Orthonormal Rotation Basis
+            this.v3Right.subVectors(this.getWorldPoint(lm[263]), this.getWorldPoint(lm[33])).normalize();
+            this.v3Up.subVectors(this.getWorldPoint(lm[10]), this.getWorldPoint(lm[152])).normalize();
+            this.v3Forward.crossVectors(this.v3Right, this.v3Up).normalize();
+            this.v3Up.crossVectors(this.v3Forward, this.v3Right).normalize();
+
+            this.dummyMatrix.makeBasis(this.v3Right, this.v3Up, this.v3Forward);
+            inst.targetQuaternion.setFromRotationMatrix(this.dummyMatrix);
+
+            // 3. Exact Face-Width Adaptive Scale (Cheek-to-Cheek in World Units)
+            const leftCheekW = this.getWorldPoint(lm[454]);
+            const rightCheekW = this.getWorldPoint(lm[234]);
+            const faceWidthWorld = leftCheekW.distanceTo(rightCheekW);
+            const scale = (faceWidthWorld / this.GLASSES_BASE_WIDTH) * 1.04;
+            inst.targetScale.set(scale, scale, scale);
+
+            // Snap immediately on first detection frame to avoid fly-in artifact
+            if (!inst.hasInitializedTransform) {
+                inst.mesh.position.copy(inst.targetPosition);
+                inst.mesh.quaternion.copy(inst.targetQuaternion);
+                inst.mesh.scale.copy(inst.targetScale);
+                inst.hasInitializedTransform = true;
+            }
+
+            // Auto-select flattering frame shape once on first user
+            if (i === 0 && !this.hasAutoSelectedShape && !this.minionsEnabled) {
+                const pForehead = this.getWorldPoint(lm[10]);
+                const pChin = this.getWorldPoint(lm[152]);
+                const faceHeightWorld = pForehead.distanceTo(pChin);
+                const ratio = faceHeightWorld / Math.max(0.001, faceWidthWorld);
+                const suggestedId = ratio > 1.28 ? 'square' : 'round';
+                const suggestedIdx = this.shapes.findIndex(s => s.id === suggestedId);
+                if (suggestedIdx !== -1 && suggestedIdx !== this.currentShapeIndex) {
+                    this.currentShapeIndex = suggestedIdx;
+                    this.hasAutoSelectedShape = true;
+                    this.rebuildGlasses();
+                    document.querySelectorAll('.shape-pill').forEach(el => {
+                        const active = Number(el.dataset.shapeIdx) === suggestedIdx;
+                        el.classList.toggle('active', active);
+                        el.classList.toggle('text-zinc-200', !active);
+                    });
+                }
+            }
+        }
+    }
+}
+
+window.onload = () => {
+    window.app = new ARStudioApp();
+};
+</script>
+</body>
+</html>
