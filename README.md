@@ -2,6 +2,8 @@
 
 A browser-based, zero-build Augmented Reality (AR) eyewear try-on and 3D Minions Party studio built with **Three.js**, **MediaPipe FaceMesh**, and **Tailwind CSS**.
 
+**Live Demo:** https://ar-glasses-filter.vercel.app
+
 ## Features
 
 - **Real-Time Multi-Face AR Tracking**: Tracks up to **5 simultaneous faces** via MediaPipe FaceMesh (`refineLandmarks: true`) with 3D nose-bridge anchoring, orthonormal head rotation, cheek-to-cheek adaptive scaling, and smooth lerp/slerp interpolation.
